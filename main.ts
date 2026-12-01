@@ -2,7 +2,8 @@
 //
 // Every 240 batches is one session. In a session the bot waits for the close to fall a set distance
 // under the session's highest close, buys the whole account in ten slices over five bars, rides it
-// with a trailing stop and a profit target, and sells in ten slices. One round trip is the twenty
+// with a trailing stop and a profit target, and sells in ten slices, pausing a bar or two while the
+// close is still ticking up. One round trip is the twenty
 // trades the race asks for; a session with no washout tops the count up with the smallest trades.
 // No clock, no environment, no randomness: the same bars always give the same orders.
 
@@ -22,6 +23,7 @@ const TARGET = 90; // bps of gain that take the profit outright
 const EXIT_BAR = 228; // leave from this bar whatever happened
 const CHURN_BAR = 205; // from here, top the trade count up if it is short
 const NEED = 20; // trades a session must show
+const EXIT_PATIENCE = 3; // bars the exit may pause while the close is still ticking up
 const SLIP = 100; // max_slippage_bps on every order
 
 type Phase = 'wait' | 'build' | 'hold' | 'exit' | 'churn' | 'done';
@@ -35,6 +37,7 @@ let buysLeft = 0;
 let sellsLeft = 0;
 let tripDone = false;
 let sessionTrades = 0;
+let exitWaits = 0;
 
 function priceOf(state: BarsState, symbol: string): number {
   const s = state.symbols.get(symbol)!;
@@ -91,6 +94,7 @@ await runBars({
       prevClose = close;
       tripDone = false;
       sessionTrades = 0;
+      exitWaits = 0;
     }
     if (close > high) high = close;
     const held = state.positions.get(symbol)?.qty ?? 0n;
@@ -131,9 +135,14 @@ await runBars({
         if (buysLeft === 0) phase = 'hold';
       }
     } else if (phase === 'exit') {
-      if (held > 0n) orders = sellSlices(state, symbol, minNotional);
-      else {
+      if (held > 0n) {
+        // The pool lags the market by a bar or two: a close that just ticked up tends to be followed
+        // by another, so the remaining slices wait for it, a few bars at most and never near the end.
+        if (close > prevClose && exitWaits < EXIT_PATIENCE && bar < SESSION - 8) exitWaits++;
+        else orders = sellSlices(state, symbol, minNotional);
+      } else {
         tripDone = true;
+        exitWaits = 0;
         phase = 'wait';
       }
     }
